@@ -481,7 +481,11 @@ async function withPayRates(rows) {
   // pay_rate: 이번 달 비율 / next_from · next_rate: 뒤 달로 미리 정해 둔 비율 (없으면 null)
   return (rows || []).map((x) => {
     const r = byId.get(String(x.id))
-    return { ...x, pay_rate: r ? r.pay_rate : null, next_from: r?.next_from || null, next_rate: r ? r.next_rate ?? null : null }
+    return {
+      ...x, pay_rate: r ? r.pay_rate : null, next_from: r?.next_from || null, next_rate: r ? r.next_rate ?? null : null,
+      // 시급 선생님 (비어 있으면 비율 방식) — hourly_pay.sql 실행 전이면 늘 비어 있음
+      hourly: r?.hourly ?? null, next_hourly: r?.next_hourly ?? null,
+    }
   })
 }
 async function loadStaffList() {
@@ -492,6 +496,12 @@ async function loadStaffList() {
 async function setPayRate(staffId, rate, fromYm) {
   return ok(await supabase.rpc('set_pay_rate', { p_staff: staffId, p_rate: rate, p_from: fromYm || null }))
 }
+// 시급 선생님: 급여 = 회기 × 시급
+async function setPayHourly(staffId, hourly, fromYm) {
+  return ok(await supabase.rpc('set_pay_hourly', { p_staff: staffId, p_hourly: hourly, p_from: fromYm || null }))
+}
+// 급여 방식 글자: '60%' · '시급 25,000원' · null
+const payLabel = (rate, hourly) => (hourly != null ? `시급 ${won(hourly)}원` : rate != null ? `${Math.round(rate * 1000) / 10}%` : null)
 // 지난달이 아직 마감 전이면 그 달('YYYY-MM'), 아니면 null — 비율을 바꿀 때 언제부터인지 물어보려고
 async function unclosedPrevMonth(staffId) {
   return ok(await supabase.rpc('unclosed_prev_month', { p_staff: staffId }))
@@ -1105,19 +1115,21 @@ async function askRateFrom(staffId, name, fromPct, toPct, viewYm) {
   if (!older) older = await unclosedPrevMonth(staffId).catch(() => null)
   if (older && older >= cur) older = null
   const m = (y) => `${Number(y.slice(5, 7))}월`
-  const pct = (v) => (v == null ? '없음' : `${v}%`)
+  // 숫자면 비율(%), 글자면 그대로 (예: '시급 25,000원')
+  const pct = (v) => (v == null ? '없음' : typeof v === 'string' ? v : `${v}%`)
+  const what = typeof fromPct === 'string' || typeof toPct === 'string' ? '급여' : '비율'
   // 뒤 달로 미리 정해 둔 비율이 있으면 알려 줌 (이번에 바꾸면 그것은 지워짐)
   let warn = null
   try {
     const rows = ok(await supabase.rpc('staff_pay_rates'))
     const r = (rows || []).find((x) => String(x.staff_id) === String(staffId))
     if (r?.next_from)
-      warn = `${m(r.next_from)}부터 ${r.next_rate == null ? '비율 없음' : `${Math.round(r.next_rate * 1000) / 10}%`}으로 미리 정해 둔 것이 있습니다. 이번에 바꾸면 그것은 지워지고, 고른 달부터 계속 ${pct(toPct)}가 됩니다.`
+      warn = `${m(r.next_from)}부터 ${payLabel(r.next_rate, r.next_hourly) || '비율 없음'}으로 미리 정해 둔 것이 있습니다. 이번에 바꾸면 그것은 지워지고, 고른 달부터 계속 ${pct(toPct)}가 됩니다.`
   } catch {
     warn = null
   }
   return askChoice({
-    title: `${name} 선생님 비율 ${pct(fromPct)} → ${pct(toPct)}`,
+    title: `${name} 선생님 ${what} ${pct(fromPct)} → ${pct(toPct)}`,
     body: `언제부터 ${pct(toPct)}로 할까요? 그 전 달 급여는 ${pct(fromPct)} 그대로입니다.`,
     warn,
     buttons: [
@@ -5183,6 +5195,9 @@ function BillingView({ ym, lines, byStaff, payroll, unmadeAll = null, receipts, 
                   <tr>
                     <td style={{ padding: '9px 12px', fontWeight: 700 }}>{r.staff_name}</td>
                     <td style={{ padding: '9px 12px' }}>
+                      {r.hourly != null ? (
+                        <span style={{ fontSize: 13, whiteSpace: 'nowrap' }} title="시급은 관리 › 선생님에서 바꿉니다">시급 {won(r.hourly)}</span>
+                      ) : (<>
                       <input
                         key={r.staff_id + ':' + r.pay_rate}
                         type="number"
@@ -5221,6 +5236,7 @@ function BillingView({ ym, lines, byStaff, payroll, unmadeAll = null, receipts, 
                         style={{ width: 56, fontSize: 13, padding: '5px 7px', border: '1px solid #DEE0E3', borderRadius: 6, textAlign: 'right' }}
                       />
                       <span style={{ fontSize: 12, color: C.sub, marginLeft: 3 }}>%</span>
+                      </>)}
                     </td>
                     <td style={{ padding: '9px 12px', textAlign: 'right' }}>{fmtUnits(r.units)}</td>
                     <td style={{ padding: '9px 12px', textAlign: 'right', color: Number(r.makeup_units) ? '#254B8C' : '#C9CCD1' }}>
@@ -5383,9 +5399,13 @@ function BillingView({ ym, lines, byStaff, payroll, unmadeAll = null, receipts, 
               <div style={{ padding: '16px 18px', borderBottom: `1px solid ${C.line2}` }}>
                 <div style={{ fontSize: 17, fontWeight: 700 }}>{detailFor.staff_name} 급여 내역</div>
                 <div style={{ fontSize: 12.5, color: C.sub, marginTop: 3 }}>
+                  {detailFor.hourly != null ? (
+                    <>{ym.replace('-', '년 ')}월 · {fmtUnits(detailFor.units)}회기 × 시급 {won(detailFor.hourly)}원{detailFor.pay != null && ` = ${won(detailFor.pay)}원`}</>
+                  ) : (<>
                   {ym.replace('-', '년 ')}월 · 수강료 {won(detailFor.tuition)}원 ×{' '}
                   {detailFor.pay_rate != null ? `${Math.round(detailFor.pay_rate * 1000) / 10}%` : '비율 미설정'}
                   {detailFor.pay != null && ` = ${won(detailFor.pay)}원`}
+                  </>)}
                 </div>
               </div>
               <div style={{ maxHeight: '60vh', overflow: 'auto' }}>
@@ -10113,6 +10133,109 @@ function PriceTable({ say, students = [] }) {
 }
 
 /* ================= 선생님 관리 ================= */
+// 선생님 관리 › 급여 칸: [비율 | 시급] 중 하나 (시급 선생님 급여 = 회기 × 시급)
+function StaffPayCell({ x, run, say }) {
+  const [mode, setMode] = useState(x.hourly != null ? 'hourly' : 'rate')
+  useEffect(() => { setMode(x.hourly != null ? 'hourly' : 'rate') }, [x.hourly, x.pay_rate])
+  const seg = (on) => ({
+    border: 'none', padding: '3px 8px', fontSize: 11.5, cursor: 'pointer', fontFamily: 'inherit',
+    background: on ? C.pkl : '#fff', color: on ? C.pkd : C.sub, fontWeight: on ? 700 : 500,
+  })
+  const toggle = (
+    <span style={{ display: 'inline-flex', border: '1px solid #DEE0E3', borderRadius: 6, overflow: 'hidden', marginRight: 6, verticalAlign: 'middle' }}>
+      <button type="button" style={seg(mode === 'rate')} onClick={() => setMode('rate')}>비율</button>
+      <button type="button" style={seg(mode === 'hourly')} onClick={() => setMode('hourly')}>시급</button>
+    </span>
+  )
+  if (mode === 'hourly') {
+    const shownH = x.hourly != null ? String(x.hourly) : ''
+    return (
+      <>
+        {toggle}
+        <input
+          key={x.id + ':h:' + x.hourly}
+          defaultValue={shownH}
+          placeholder="—"
+          inputMode="numeric"
+          onBlur={async (e) => {
+            const el = e.target
+            const v = el.value.replace(/[^0-9]/g, '')
+            if (v === shownH && !x.next_from) return
+            if (v === '') { el.value = shownH; return }
+            const h = Number(v)
+            if (!(h > 0)) { el.value = shownH; return say?.('시급은 0원보다 큰 숫자로 넣어 주세요', 'err') }
+            if (h === x.hourly && !x.next_from) return
+            const before = x.hourly != null ? payLabel(null, x.hourly) : x.pay_rate != null ? Math.round(x.pay_rate * 1000) / 10 : null
+            const from = await askRateFrom(x.id, x.name, before, payLabel(null, h))
+            if (!from) { el.value = shownH; return }
+            const later = from > ymOf(new Date())
+            const okSaved = await run(
+              () => setPayHourly(x.id, h, from),
+              later
+                ? `${Number(from.slice(5, 7))}월부터 시급 ${won(h)}원으로 바꿨습니다. ${Number(shiftYm(from, -1).slice(5, 7))}월까지는 ${payLabel(x.pay_rate, x.hourly) || '비율 없음'}입니다.`
+                : `시급을 저장했습니다 (${Number(from.slice(5, 7))}월부터)`
+            )
+            if (!okSaved || later) el.value = shownH
+          }}
+          style={{ width: 72, fontSize: 13, padding: '5px 7px', border: '1px solid #DEE0E3', borderRadius: 6, textAlign: 'right' }}
+        />
+        <span style={{ fontSize: 12, color: C.sub, marginLeft: 3 }}>원</span>
+                        {x.next_from && (
+                          <div style={{ fontSize: 11.5, color: '#254B8C', marginTop: 3 }}>
+                            {Number(x.next_from.slice(5, 7))}월부터 {payLabel(x.next_rate, x.next_hourly) || '비율 없음'}
+                          </div>
+                        )}
+      </>
+    )
+  }
+  return (
+    <>
+      {toggle}
+
+                        <input
+                          key={x.id + ':' + x.pay_rate}
+                          defaultValue={x.pay_rate != null ? Math.round(x.pay_rate * 1000) / 10 : ''}
+                          placeholder="—"
+                          onBlur={async (e) => {
+                            const el = e.target
+                            const v = el.value.trim()
+                            const shown = x.pay_rate != null ? String(Math.round(x.pay_rate * 1000) / 10) : ''
+                            // 눌렀다 나가기만 했으면 저장하지 않음 (미리 정해 둔 비율이 있으면 같은 값으로 다시 넣어 그 예약을 없앨 수 있게)
+                            // 시급 선생님 칸에서 비율 칸을 눌렀다 빈칸으로 나가면 아무것도 안 함
+                            if (x.hourly != null && v === '') return
+                            if (v === shown && !x.next_from) return
+                            // 소수 첫째 자리까지 (57.7% → 0.577, 0.5770000000000001 같은 값이 저장되지 않게)
+                            const rate = v === '' ? null : Math.round(Number(v) * 10) / 1000
+                            if (v !== '' && (isNaN(rate) || rate < 0 || rate > 1)) {
+                              el.value = shown // 잘못 넣은 값은 원래 값으로 되돌림
+                              return say?.('0에서 100 사이 숫자로 넣어 주세요', 'err') // ★ [4차 시간표 36]
+                            }
+                            if (rate === (x.pay_rate != null ? Number(x.pay_rate) : null) && !x.next_from && x.hourly == null) return
+                            if (v === '' && !confirm(`${x.name} 선생님 급여 비율을 지울까요?`)) { el.value = shown; return }
+                            const from = await askRateFrom(x.id, x.name, x.hourly != null ? payLabel(null, x.hourly) : shown === '' ? null : Number(shown), v === '' ? null : Number(v))
+                            if (!from) { el.value = shown; return }
+                            const later = from > ymOf(new Date())
+                            const okSaved = await run(
+                              () => setPayRate(x.id, rate, from),
+                              later
+                                ? `${Number(from.slice(5, 7))}월부터 ${v === '' ? '비율 없음' : v + '%'}로 바꿨습니다. ${Number(shiftYm(from, -1).slice(5, 7))}월까지는 ${shown === '' ? '비율 없음' : shown + '%'}입니다.`
+                                : `급여 비율을 저장했습니다 (${Number(from.slice(5, 7))}월부터)`
+                            )
+                            // 저장이 안 됐거나 다음 달부터 바뀌면 칸은 지금 비율 그대로
+                            if (!okSaved || later) el.value = shown
+                          }}
+                          style={{ width: 56, fontSize: 13, padding: '5px 7px', border: '1px solid #DEE0E3', borderRadius: 6, textAlign: 'right' }}
+                        />
+                        <span style={{ fontSize: 12, color: C.sub, marginLeft: 3 }}>%</span>
+                        {x.next_from && (
+                          <div style={{ fontSize: 11.5, color: '#254B8C', marginTop: 3 }}>
+                            {Number(x.next_from.slice(5, 7))}월부터 {payLabel(x.next_rate, x.next_hourly) || '비율 없음'}
+                          </div>
+                        )}
+    </>
+  )
+}
+
 function StaffManage({ staff, busy, onChanged, say, toneOf }) {
   const [logins, setLogins] = useState({})
   const [newName, setNewName] = useState('')
@@ -10210,46 +10333,7 @@ function StaffManage({ staff, busy, onChanged, say, toneOf }) {
                     ) : x.pay_rate === undefined ? (
                       <span style={{ fontSize: 12, color: C.mut }}>불러오지 못함</span>
                     ) : (
-                      <>
-                        <input
-                          key={x.id + ':' + x.pay_rate}
-                          defaultValue={x.pay_rate != null ? Math.round(x.pay_rate * 1000) / 10 : ''}
-                          placeholder="—"
-                          onBlur={async (e) => {
-                            const el = e.target
-                            const v = el.value.trim()
-                            const shown = x.pay_rate != null ? String(Math.round(x.pay_rate * 1000) / 10) : ''
-                            // 눌렀다 나가기만 했으면 저장하지 않음 (미리 정해 둔 비율이 있으면 같은 값으로 다시 넣어 그 예약을 없앨 수 있게)
-                            if (v === shown && !x.next_from) return
-                            // 소수 첫째 자리까지 (57.7% → 0.577, 0.5770000000000001 같은 값이 저장되지 않게)
-                            const rate = v === '' ? null : Math.round(Number(v) * 10) / 1000
-                            if (v !== '' && (isNaN(rate) || rate < 0 || rate > 1)) {
-                              el.value = shown // 잘못 넣은 값은 원래 값으로 되돌림
-                              return say?.('0에서 100 사이 숫자로 넣어 주세요', 'err') // ★ [4차 시간표 36]
-                            }
-                            if (rate === (x.pay_rate != null ? Number(x.pay_rate) : null) && !x.next_from) return
-                            if (v === '' && !confirm(`${x.name} 선생님 급여 비율을 지울까요?`)) { el.value = shown; return }
-                            const from = await askRateFrom(x.id, x.name, shown === '' ? null : Number(shown), v === '' ? null : Number(v))
-                            if (!from) { el.value = shown; return }
-                            const later = from > ymOf(new Date())
-                            const okSaved = await run(
-                              () => setPayRate(x.id, rate, from),
-                              later
-                                ? `${Number(from.slice(5, 7))}월부터 ${v === '' ? '비율 없음' : v + '%'}로 바꿨습니다. ${Number(shiftYm(from, -1).slice(5, 7))}월까지는 ${shown === '' ? '비율 없음' : shown + '%'}입니다.`
-                                : `급여 비율을 저장했습니다 (${Number(from.slice(5, 7))}월부터)`
-                            )
-                            // 저장이 안 됐거나 다음 달부터 바뀌면 칸은 지금 비율 그대로
-                            if (!okSaved || later) el.value = shown
-                          }}
-                          style={{ width: 56, fontSize: 13, padding: '5px 7px', border: '1px solid #DEE0E3', borderRadius: 6, textAlign: 'right' }}
-                        />
-                        <span style={{ fontSize: 12, color: C.sub, marginLeft: 3 }}>%</span>
-                        {x.next_from && (
-                          <div style={{ fontSize: 11.5, color: '#254B8C', marginTop: 3 }}>
-                            {Number(x.next_from.slice(5, 7))}월부터 {x.next_rate == null ? '비율 없음' : `${Math.round(x.next_rate * 1000) / 10}%`}
-                          </div>
-                        )}
-                      </>
+                      <StaffPayCell x={x} run={run} say={say} />
                     )}
                   </td>
                   <td style={cell}>
