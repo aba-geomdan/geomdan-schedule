@@ -7727,7 +7727,8 @@ function TeacherGrid({ ym, teacher, tone, sessions: rawSessions, holidays, outsi
   // 모든 선생님 항상 똑같이 9시 ~ 6시 줄(아침 9시 ~ 저녁 7시).
   //   7시를 넘겨 끝나는 수업은 칸 맨 아래에 붙여 그리고, 글씨에는 실제 시간(예: 5:30~7:10)이 그대로 나옵니다.
   const h1 = 9
-  // 기본은 저녁 7시까지, 7시 넘어 끝나는 수업(보강 등)이 있으면 그 시각까지 늘립니다 (모든 선생님 같은 높이)
+  // 기본은 저녁 7시까지, 7시를 15분 넘게 넘겨 끝나는 수업(보강 등)이 있으면 그 시각까지 늘립니다 (모든 선생님 같은 높이)
+  //   15분 이하로 넘기는 수업(예: 5:30~7:10)은 줄을 늘리지 않고 칸 맨 아래에 붙여 그림
   const h2 = Math.max(19, endHour)
   const hours = []
   for (let h = h1; h < Math.max(h2, h1 + 4); h++) hours.push(h)
@@ -8934,7 +8935,7 @@ function TimetablePrint({ ym, staff, sessions, outside = [], consults = [], unma
             holidays={holFor(t)}
             sessions={sessions.filter((s) => s.staff_name === t.name && s.status !== '취소')}
             outside={t.name === ownerName ? [...outside, ...consults].filter((e) => e.d.slice(0, 7) === ym) : []}
-            endHour={Math.ceil(gEnAll / 60)}
+            endHour={gEnAll > 19 * 60 + 15 ? Math.ceil(gEnAll / 60) : 19 /* 7시를 15분 이하로 넘기면 줄을 늘리지 않음 */}
             unmade={unmade.filter((u) => u.staff_name === t.name)}
             onPick={inline ? onPick : null}
             onConsult={inline && t.name === ownerName ? onConsult : null}
