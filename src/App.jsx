@@ -10765,36 +10765,6 @@ function PaymentView({
         {/* ★ [4차 시간표 37] */}지난달 청구는 영수증을 뽑았으면 <b>영수증 금액</b>, 안 뽑았으면 <b>그 달 수업으로 계산한 금액</b>으로 셉니다. 받은 돈은 오래된 달부터 채워져요.
       </div>
 
-      {revenue && revenue.length > 0 && (
-        <Card style={{ overflow: 'hidden' }}>
-          <div style={{ padding: '12px 16px', borderBottom: `1px solid ${C.line2}`, fontSize: 14, fontWeight: 700 }}>
-            월별 수입
-          </div>
-          <div style={{ padding: '14px 16px' }}>
-            {(() => {
-              const max = Math.max(...revenue.map((r) => Math.max(r.billed || 0, r.paid || 0)), 1)
-              return [...revenue].reverse().map((r) => (
-                <div key={r.ym} style={{ marginBottom: 11 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
-                    <span style={{ fontWeight: 600 }}>{r.ym.replace('-', '년 ')}월</span>
-                    <span style={{ color: C.sub }}>
-                      입금 {won(r.paid)} / 청구 {won(r.billed)}
-                    </span>
-                  </div>
-                  <div style={{ height: 14, background: '#F2F3F5', borderRadius: 4, overflow: 'hidden', position: 'relative' }}>
-                    <div style={{ position: 'absolute', inset: 0, width: `${((r.billed || 0) / max) * 100}%`, background: C.pkl }} />
-                    <div style={{ position: 'absolute', inset: 0, width: `${(Math.max(0, r.paid || 0) / max) * 100}%`, background: C.pk }} />
-                  </div>
-                </div>
-              ))
-            })()}
-            <div style={{ fontSize: 11, color: C.mut, marginTop: 4 }}>
-              진한 색이 그 달 실제 입금액, 연한 색이 청구액입니다. 선입금을 받은 달은 입금이 더 클 수 있어요.
-            </div>
-          </div>
-        </Card>
-      )}
-
       {depositFor && (
         <DepositModal
           row={depositFor}
