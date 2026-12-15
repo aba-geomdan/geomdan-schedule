@@ -2092,6 +2092,8 @@ function TeacherMakeupCheck({ unmade, reports, onReport, onWithdraw, busy }) {
   const [d, setD] = useState(isoOf(new Date()))
   const [start, setStart] = useState('')
   const [mins, setMins] = useState(10)
+  const [typing, setTyping] = useState(false) // 보강한 시간 '직접 입력' (10 · 20 · 30분이 아닐 때)
+  const lab = { fontSize: 12, color: C.sub, marginBottom: 4 }
   const durOf = (u) => minutesBetween(u.start_time, u.end_time)
   const rows = [...unmade].sort((a, b) => a.d.localeCompare(b.d) || a.start_time.localeCompare(b.start_time))
   return (
@@ -2108,6 +2110,8 @@ function TeacherMakeupCheck({ unmade, reports, onReport, onWithdraw, busy }) {
           const pend = mine.filter((n) => !n.confirmed_at)
           const pendMin = pend.reduce((a, n) => a + (Number(n.payload?.minutes) || 0), 0)
           const open = openId === u.id
+          const canMin = left - pendMin // 지금 더 체크할 수 있는 분
+          const minsOk = Number.isInteger(Number(mins)) && Number(mins) >= 1 && Number(mins) <= canMin
           return (
             <div key={u.id} style={{ border: `1px solid ${C.line}`, borderRadius: 9, padding: '9px 11px', background: open ? '#FFFBF2' : '#fff' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -2121,7 +2125,8 @@ function TeacherMakeupCheck({ unmade, reports, onReport, onWithdraw, busy }) {
                       setOpenId(u.id)
                       setD(isoOf(new Date()))
                       setStart('')
-                      setMins(Math.min(10, left - pendMin))
+                      setMins(Math.min(10, canMin))
+                      setTyping(canMin < 10)
                     }}
                     style={{ padding: '6px 12px', fontSize: 13 }}
                   >
@@ -2141,26 +2146,48 @@ function TeacherMakeupCheck({ unmade, reports, onReport, onWithdraw, busy }) {
                 </div>
               ))}
               {open && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginTop: 9 }}>
-                  <input type="date" value={d} max={isoOf(new Date())} onChange={(e) => setD(e.target.value)}
-                    style={{ padding: '6px 8px', border: `1px solid ${C.line}`, borderRadius: 7, fontSize: 13.5 }} />
+                <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap', marginTop: 9 }}>
+                  <div>
+                    <div style={lab}>보강한 날</div>
+                    <input type="date" value={d} max={isoOf(new Date())} onChange={(e) => setD(e.target.value)}
+                      style={{ padding: '6px 8px', border: `1px solid ${C.line}`, borderRadius: 7, fontSize: 13.5 }} />
+                  </div>
                   {/* 몇 시에 했는지 원장님이 알 수 있게 시작 시각은 꼭 넣습니다 */}
-                  <TimePick value={start} onChange={setStart} style={{ padding: '6px 8px', fontSize: 13.5, borderColor: start ? C.line : '#E39AAB' }} />
-                  <select value={mins} onChange={(e) => setMins(Number(e.target.value))}
-                    style={{ padding: '6px 8px', border: `1px solid ${C.line}`, borderRadius: 7, fontSize: 13.5 }}>
-                    {Array.from({ length: Math.max(1, Math.floor((left - pendMin) / 10)) }, (_, i) => (i + 1) * 10)
-                      .concat((left - pendMin) % 10 ? [left - pendMin] : [])
-                      .filter((m) => m > 0 && m <= left - pendMin)
-                      .map((m) => (
-                        <option key={m} value={m}>{m}분</option>
-                      ))}
-                  </select>
+                  <div>
+                    <div style={lab}>시작한 시각</div>
+                    <TimePick value={start} onChange={setStart} directLabel="시작 시각 직접 입력" style={{ padding: '6px 8px', fontSize: 13.5, borderColor: start ? C.line : '#E39AAB' }} />
+                  </div>
+                  <div>
+                    <div style={lab}>보강한 시간</div>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <select aria-label="보강한 시간" value={typing ? 'direct' : String(mins)}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          setTyping(v === 'direct')
+                          setMins(v === 'direct' ? '' : Number(v))
+                        }}
+                        style={{ padding: '6px 8px', border: `1px solid ${C.line}`, borderRadius: 7, fontSize: 13.5 }}>
+                        {[10, 20, 30].filter((m) => m <= canMin).map((m) => (
+                          <option key={m} value={m}>{m}분</option>
+                        ))}
+                        <option value="direct">직접 입력</option>
+                      </select>
+                      {typing && (
+                        <>
+                          <input type="number" inputMode="numeric" min="1" max={canMin} step="1" value={mins} aria-label="보강한 시간 직접 입력 (분)"
+                            onChange={(e) => setMins(e.target.value)}
+                            style={{ width: 64, padding: '6px 8px', border: `1px solid ${minsOk ? C.line : '#E39AAB'}`, borderRadius: 7, fontSize: 13.5, textAlign: 'right' }} />
+                          <span style={{ fontSize: 13, color: C.sub }}>분</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
                   <Btn
                     variant="primary"
-                    disabled={busy || !d || !start || !mins /* 미리 보강하는 경우가 많아 결강일보다 앞선 날짜도 보냄 */}
+                    disabled={busy || !d || !start || !minsOk /* 미리 보강하는 경우가 많아 결강일보다 앞선 날짜도 보냄 */}
                     onClick={async () => {
                       // 창을 연 뒤 다른 체크가 생겼으면 남은 분을 넘지 않게 맞춤
-                      const mm = Math.min(mins, left - pendMin)
+                      const mm = Math.min(Number(mins), canMin)
                       if (!(mm > 0)) return
                       const msg = `${mdw(d)} ${start ? clock(start) + '부터 ' : ''}${mm}분 보강 — ${u.student_name} ${mdw(u.d)} ${Number(u.done_min) > 0 ? '일부 수업 남은 시간' : '결강분'}` // ★ [4차 시간표 17·결정 사]
                       const ok2 = await onReport(u, msg, { d, start: start || null, minutes: mm, student_name: u.student_name, absent_d: u.d })
@@ -2173,6 +2200,9 @@ function TeacherMakeupCheck({ unmade, reports, onReport, onWithdraw, busy }) {
                   <Btn variant="ghost" onClick={() => setOpenId(null)} style={{ padding: '6px 8px', fontSize: 13 }}>닫기</Btn>
                   {!start && (
                     <div style={{ width: '100%', fontSize: 12, color: C.danger }}>보강을 시작한 시각을 넣어 주세요 (예: 오후 4:50)</div>
+                  )}
+                  {!minsOk && (
+                    <div style={{ width: '100%', fontSize: 12, color: C.danger }}>보강한 시간을 1분부터 {canMin}분까지 넣어 주세요</div>
                   )}
                 </div>
               )}
@@ -9342,7 +9372,7 @@ function MakeupFixModal({ row, busy, onClose, onMove, onRemove }) {
 //   그 밖의 시간이 필요할 때만 '그 외 시간 직접 입력'으로 적습니다.
 const TP_HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 const tpHourLabel = (h) => (h < 12 ? `오전 ${h}시` : h === 12 ? '낮 12시' : `오후 ${h - 12}시`)
-function TimePick({ value, onChange, style }) {
+function TimePick({ value, onChange, style, directLabel = '그 외 시간 직접 입력' }) {
   const [h, m] = (value || '').split(':').map(Number)
   const inList = value && TP_HOURS.includes(h) && m % 5 === 0
   const [directPick, setDirect] = useState(!!value && !inList)
@@ -9376,7 +9406,7 @@ function TimePick({ value, onChange, style }) {
       </select>
       <button type="button" onClick={() => setDirect(true)}
         style={{ border: 'none', background: 'none', color: C.sub, fontSize: 12, cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>
-        그 외 시간 직접 입력
+        {directLabel}
       </button>
     </span>
   )
