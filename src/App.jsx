@@ -1365,7 +1365,8 @@ function WeekAgenda({ days, sessions, holidayMap, outByDay, showTeacher, colorOf
               if (r.out) {
                 const e = r.e
                 // ★ 상담 줄 — 연한 분홍 바탕 + 왼쪽 분홍 점선, 줄 어디를 눌러도 그 상담 신청서가 열림
-                if (e.consultId != null)
+                if (e.consultId != null) {
+                  const K = e.cancelled ? CONSULT_X : CONSULT
                   return (
                     <div
                       key={'o' + e.id}
@@ -1373,19 +1374,20 @@ function WeekAgenda({ days, sessions, holidayMap, outByDay, showTeacher, colorOf
                       onClick={onConsult ? () => onConsult(e.consultId) : undefined}
                       style={{
                         display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px 10px 11px',
-                        borderTop: `1px solid #F2F3F5`, borderLeft: `3px dashed ${CONSULT.bd}`, background: '#FFF8FA',
+                        borderTop: `1px solid #F2F3F5`, borderLeft: `3px dashed ${K.bd}`, background: e.cancelled ? CONSULT_X.bg : '#FFF8FA',
                         cursor: onConsult ? 'pointer' : 'default',
                       }}
                     >
                       <span style={{ width: 82, flexShrink: 0, fontSize: 13, color: C.sub, fontVariantNumeric: 'tabular-nums' }}>
                         {clock(e.start_time)}
                       </span>
-                      <span style={{ flex: 1, minWidth: 0, fontSize: 14.5, fontWeight: 700, color: CONSULT.fg }}>{e.label}</span>
-                      <span style={{ fontSize: 12, fontWeight: 700, color: CONSULT.tag, border: `1px dashed ${CONSULT.bd}`, borderRadius: 99, padding: '2px 8px', flex: 'none' }}>
-                        상담{onConsult ? ' ›' : ''}
+                      <span style={{ flex: 1, minWidth: 0, fontSize: 14.5, fontWeight: 700, color: K.fg, textDecoration: e.cancelled ? 'line-through' : undefined }}>{e.cancelled ? e.who : e.label}</span>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: K.tag, border: `1px dashed ${K.bd}`, borderRadius: 99, padding: '2px 8px', flex: 'none' }}>
+                        {e.cancelled ? '상담 취소' : '상담'}{onConsult ? ' ›' : ''}
                       </span>
                     </div>
                   )
+                }
                 return (
                   <div key={'o' + e.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderTop: `1px solid #F2F3F5` }}>
                     <span style={{ width: 82, flexShrink: 0, fontSize: 13, color: C.sub, fontVariantNumeric: 'tabular-nums' }}>
@@ -2685,10 +2687,18 @@ function WeekGrid({ weekStart, sessions: rawSessions, holidays, outside = [], ow
                 const wk = nDays > 1
                 // ★ 상담(설문 앱에 적은 상담 날짜) — 분홍 점선 칸, 누르면 그 상담 신청서가 열림
                 const isC = list.every((e) => e.consultId != null)
-                const cOne = list.find((e) => e.consultId != null)
-                const T = isC ? CONSULT : OUTSIDE
-                const tagT = isC ? '상담' : '외부'
-                const lab = (e) => (isC ? String(e.label || '').replace(/^상담 · /, '') : e.label)
+                const cOne = list.find((e) => e.consultId != null && !e.cancelled) || list.find((e) => e.consultId != null)
+                const isX = isC && list.every((e) => e.cancelled) // 취소된 상담만 있는 칸 → 회색
+                const T = isX ? CONSULT_X : isC ? CONSULT : OUTSIDE
+                const tagT = isX ? '상담 취소' : isC ? '상담' : '외부'
+                // 취소된 상담은 이름에 줄 — 다른 일정과 한 칸에 있으면 앞에 '취소'도 적음
+                const lab = (e) =>
+                  e.cancelled ? (
+                    <span style={{ color: CONSULT_X.fg }}>
+                      {isX ? '' : isC ? '취소 · ' : '상담 취소 · '}
+                      <span style={{ textDecoration: 'line-through' }}>{e.who}</span>
+                    </span>
+                  ) : isC ? e.who : e.label
                 // 주 보기: 좁은 줄이라 이름이 여러 줄로 접히고 시간도 두 줄("9:00" / "~10:00")로 적으므로,
                 //   다 들어갈 높이가 모자라면 바로 아래가 비어 있는 만큼 칸을 늘립니다 (시작 위치는 그대로)
                 let boxH = Math.max(eh - 3, 18)
@@ -2724,9 +2734,9 @@ function WeekGrid({ weekStart, sessions: rawSessions, holidays, outside = [], ow
                       width: clash ? `calc(${w / 2}% - 3px)` : `calc(${span * w}% - 4px)`,
                       boxSizing: 'border-box', // 안쪽 여백까지 폭 · 높이 안에 (옆 칸 · 다음 수업을 덮지 않게)
                       borderRadius: 7,
-                      background: isC ? '#fff' : OUTSIDE.bg,
-                      border: isC ? `1.5px dashed ${CONSULT.bd}` : `1px solid ${OUTSIDE.bd}`,
-                      borderLeft: isC ? `1.5px dashed ${CONSULT.bd}` : `4px solid ${OUTSIDE.bar}`,
+                      background: isX ? CONSULT_X.bg : isC ? '#fff' : OUTSIDE.bg,
+                      border: isC ? `1.5px dashed ${T.bd}` : `1px solid ${OUTSIDE.bd}`,
+                      borderLeft: isC ? `1.5px dashed ${T.bd}` : `4px solid ${OUTSIDE.bar}`,
                       cursor: cOne && onConsult ? 'pointer' : undefined,
                       padding: n >= 3 ? '2px 3px' : '3px 6px',
                       overflow: 'hidden',
@@ -8139,12 +8149,12 @@ function TeacherGrid({ ym, teacher, tone, sessions: rawSessions, holidays, outsi
                         return (
                           <div
                             key={'o' + k.x.id}
-                            className={`tt-gblk tt-gout tt-gcon${one ? ' tt-g1' : ''}`}
+                            className={`tt-gblk tt-gout tt-gcon${k.x.cancelled ? ' tt-gcx' : ''}${one ? ' tt-g1' : ''}`}
                             style={{ ...pos, cursor: onConsult ? 'pointer' : undefined }}
                             title={onConsult ? '누르면 상담 신청서가 열립니다' : undefined}
                             onClick={onConsult ? () => onConsult(k.x.consultId) : undefined}
                           >
-                            <b>{k.x.label}</b>
+                            <b>{k.x.cancelled ? <>{k.lanes > 1 ? '취소' : '상담 취소'} · <s>{k.x.who}</s></> : k.x.label}</b>
                             <small>{clock(k.x.start_time)}</small>
                           </div>
                         )
@@ -8504,7 +8514,8 @@ function TimetablePrint({ ym, staff, sessions, outside = [], consults = [], unma
     sig(sessions, (s) => `${s.id}${s.d}${s.start_time}${s.end_time}${s.status}${s.staff_name}`) + '|' +
     sig(hols, (h) => `${h.d}${h.staff_id || ''}${h.label || ''}`) + '|' +
     sig(unmade, (u) => `${u.id}${u.made_min || 0}`) + '|' +
-    sig(outside, (e) => `${e.id}${e.d}${e.start_time}${e.end_time}${e.label}`)
+    sig(outside, (e) => `${e.id}${e.d}${e.start_time}${e.end_time}${e.label}`) + '|' +
+    sig(consults, (e) => `${e.id}${e.d}${e.start_time}${e.label}`)
   useEffect(() => {
     if (mode !== 'grid' || inline) return
     let on = true
@@ -8791,6 +8802,8 @@ function TimetablePrint({ ym, staff, sessions, outside = [], consults = [], unma
         .tt-gout b { display: block; font-size: 8.5px; font-weight: 900; color: #000; } .tt-gout small { font-size: 7.5px; opacity: 1; color: #111827; font-weight: 700; }
         .tt-gout.tt-gcon { background: #fff; border: 1.5px dashed #D4728A; border-left: 1.5px dashed #D4728A; }
         .tt-gout.tt-gcon b { color: #B0506B; } .tt-gout.tt-gcon small { color: #D4728A; }
+        .tt-gout.tt-gcon.tt-gcx { background: #F4F2F3; border-color: #BDB6B9; }
+        .tt-gout.tt-gcx b, .tt-gout.tt-gcx small { color: #857D81; }
         .tt-page { width: 297mm; height: 210mm; margin: 0 auto 10mm; background: #fff; padding: 6mm 8mm;
           box-shadow: 0 1px 4px rgba(0,0,0,.12); display: flex; flex-direction: column; box-sizing: border-box; color: ${C.ink}; }
         .tt-ph { display: flex; align-items: baseline; gap: 8px; margin-bottom: 2mm; flex-wrap: wrap; row-gap: 2px; }
@@ -11753,7 +11766,8 @@ async function makeSurveyPass(minLeftSec = 600) {
 const SURVEY_URL = (typeof window !== 'undefined' ? window.location.origin : '') + '/survey/'
 
 // ── 상담 일정 — 설문 앱 상담 신청서에 적어 둔 상담 날짜 (원장·실장 화면에만) ─────────
-//   상태가 '상담예정'이고 날짜가 적힌 것만 옵니다. 준비(consult_upcoming)가 없거나 실패하면 그냥 안 보입니다.
+//   상담 날짜가 적힌 것은 진행 상태와 상관없이 모두 기록으로 남고, '상담취소'는 회색 칸 + 이름에 줄로 보입니다.
+//   준비(consult_upcoming)가 없거나 실패하면 그냥 안 보입니다.
 async function loadConsults() {
   try {
     const { data, error } = await supabase.rpc('consult_upcoming')
@@ -11765,6 +11779,7 @@ async function loadConsults() {
 }
 const CONSULT_MIN = 60 // 시간표 칸에 그릴 상담 길이(분)
 const CONSULT = { bd: '#D4728A', fg: '#B0506B', tag: '#D4728A' }
+const CONSULT_X = { bg: '#F4F2F3', bd: '#BDB6B9', fg: '#857D81', tag: '#857D81' } // 취소된 상담
 const hm = (dt) => `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`
 // 시간표 칸(원장 줄)에 외부 일정처럼 놓을 수 있게 모양을 맞춤
 function consultsAsOutside(list) {
@@ -11777,11 +11792,13 @@ function consultsAsOutside(list) {
       d: isoOf(a),
       start_time: hm(a),
       end_time: isoOf(b) === isoOf(a) ? hm(b) : '23:59',
-      label: `상담 · ${c.child_name || '(이름 없음)'}`,
+      cancelled: c.status === '상담취소',
+      who: c.child_name || '(이름 없음)',
+      label: `${c.status === '상담취소' ? '상담 취소' : '상담'} · ${c.child_name || '(이름 없음)'}`,
     }
   })
 }
-// 알림 줄에 띄울 것: 오늘 아직 안 지난 상담 + 내일 상담
+// 알림 줄에 띄울 것: 오늘 아직 안 지난 상담 + 내일 상담 (취소된 상담은 빼고)
 function consultsSoon(list, now = new Date()) {
   const t0 = isoOf(now)
   const t1 = (() => {
@@ -11791,7 +11808,7 @@ function consultsSoon(list, now = new Date()) {
   })()
   return (list || [])
     .map((c) => ({ ...c, at: new Date(c.consult_at) }))
-    .filter((c) => !isNaN(c.at) && ((isoOf(c.at) === t0 && c.at > now) || isoOf(c.at) === t1))
+    .filter((c) => c.status !== '상담취소' && !isNaN(c.at) && ((isoOf(c.at) === t0 && c.at > now) || isoOf(c.at) === t1))
     .sort((p, q) => p.at - q.at)
     .map((c) => ({ ...c, when: isoOf(c.at) === t0 ? '오늘' : '내일' }))
 }
