@@ -600,6 +600,16 @@ async function generateMonth(ym) {
   return ok(await supabase.rpc('generate_sessions', { p_ym: ym }))
 }
 
+// 그 달에 시간표로 만들어진 수업이 하나라도 있는지
+async function hasRegularSessions(ym) {
+  const [y, m] = ym.split('-').map(Number)
+  const last = String(new Date(y, m, 0).getDate()).padStart(2, '0')
+  const rows = ok(
+    await supabase.from('v_sessions').select('id').eq('from_template', true).gte('d', `${ym}-01`).lte('d', `${ym}-${last}`).limit(1)
+  )
+  return rows.length > 0
+}
+
 async function requestClosing(ym, staffId) {
   return ok(await supabase.rpc('request_closing', { p_ym: ym, p_staff: staffId ?? null }))
 }
@@ -6577,6 +6587,89 @@ const key = (r) => `${r.student_id}|${r.staff_id}|${r.program_code}|${r.weekday}
 // 바뀐 곳을 셀 때는 시작 · 까지 날짜도 함께 봅니다
 const keyFull = (r) => `${key(r)}|${r.from || ''}|${r.to || ''}`
 
+// 서버에서 받은 그 달 시간표 → 시간표 짜기 화면의 줄
+function planToRows(plan, ym, later, programs) {
+  const mStart = ym + '-01'
+  const [yy, mm] = ym.split('-').map(Number)
+  const mEnd = `${ym}-${String(new Date(yy, mm, 0).getDate()).padStart(2, '0')}`
+  return (plan || [])
+    // 지난달 시간표를 가져올 때, 지난달 안에 이미 끝난 수업은 빼고
+    .filter((p) => !p.valid_to || p.valid_to >= mStart)
+    .map((p, i) => ({
+      uid: 'r' + i,
+      student_id: p.student_id,
+      staff_id: p.staff_id,
+      program_code: p.program_code,
+      weekday: p.weekday,
+      start_time: hhmm(p.start_time),
+      // 수업 종류 길이와 다른 수업(예: 50분 수업인데 이 요일만 40분)이면 그 분을 기억 — 같으면 비움(기본 길이)
+      minutes: (() => {
+        const pm = programs.find((x) => x.code === p.program_code)?.minutes || 50
+        const len = p.end_time ? ttMin(p.end_time) - ttMin(p.start_time) : pm
+        return len > 0 && len !== pm ? len : ''
+      })(),
+      // 이 달 중간에 시작/끝나는 수업이면 그 날짜를 그대로 둡니다
+      from: p.valid_from && p.valid_from > mStart && p.valid_from <= mEnd ? p.valid_from : '',
+      // 말일에 끝나는 수업: 뒤 달 시간표가 없으면 '말일까지 그만둠'이므로 날짜를 남겨 둡니다
+      // (비워 두면 다시 적용할 때 다음 달부터 계속 수업이 생깁니다)
+      to:
+        p.valid_to && p.valid_to >= mStart && (p.valid_to < mEnd || (p.valid_to === mEnd && !later))
+          ? p.valid_to
+          : '',
+      removed: false,
+    }))
+}
+
+// 시간표 짜기 화면의 줄 → 서버로 보내는 모양
+const rowsToPayload = (rows) =>
+  rows.map((r) => ({
+    student_id: r.student_id,
+    staff_id: r.staff_id,
+    program_code: r.program_code,
+    weekday: r.weekday,
+    start_time: r.start_time,
+    ...(r.minutes ? { minutes: Number(r.minutes) } : {}),
+    ...(r.from ? { from: r.from } : {}),
+    ...(r.to ? { to: r.to } : {}),
+  }))
+
+// 이 달에서 바꾼 수업을, 이미 따로 적용해 둔 뒤 달 시간표에도 이어 줍니다.
+//   before / after: 이 달의 고치기 전 · 고친 뒤 줄 (뺀 줄 제외) / rows: 뒤 달의 줄
+//   돌려주는 값: rows = 이어서 바꾼 뒤 달 줄, ask = 뒤 달에 따로 짜 둔 시간이 있어 물어봐야 하는 아이들
+//   · 달 안에서 끝나는 줄('까지' 날짜)은 다음 달로 이어지지 않는 수업이므로 빼고 견줌
+//   · 바꾸기 전 수업이 뒤 달에 그대로 있으면 → 그 수업만 새 시간으로 (뒤 달에만 있는 다른 수업은 그대로)
+//   · 뒤 달이 이미 다르게 짜여 있으면 → 바꾸지 않고 ask로
+function carryPlan(before, after, rows, lenDiff) {
+  const cont = (list, sid) => list.filter((r) => String(r.student_id) === sid && !r.to)
+  const kids = [...new Set([...before, ...after].map((r) => String(r.student_id)))]
+  let out = rows
+  let changed = 0
+  const ask = []
+  for (const sid of kids) {
+    const o = cont(before, sid)
+    const n = cont(after, sid)
+    const oKeys = new Set(o.map(key))
+    const nKeys = new Set(n.map(key))
+    const gone = [...oKeys].filter((k) => !nKeys.has(k))
+    const add = n.filter((r) => !oKeys.has(key(r)))
+    if (!gone.length && !add.length) continue
+    const mine = out.filter((r) => String(r.student_id) === sid)
+    const mKeys = new Set(mine.map(key))
+    // 이미 바뀐 모습과 같으면 할 일 없음
+    if (add.every((r) => mKeys.has(key(r))) && !gone.some((k) => mKeys.has(k))) continue
+    const fresh = (list) => list.map((r, i) => ({ ...r, uid: `c${sid}-${i}`, from: '', to: '', removed: false }))
+    const same = mKeys.size === oKeys.size && [...oKeys].every((k) => mKeys.has(k))
+    const clean = !mine.some((r) => r.from || r.to)
+    const next = [...mine.filter((r) => !gone.includes(key(r))), ...fresh(add.filter((r) => !mKeys.has(key(r))))]
+    const auto = clean && (same || (gone.length > 0 && gone.every((k) => mKeys.has(k)))) && next.reduce((a, r) => a + lenDiff(r), 0) === n.reduce((a, r) => a + lenDiff(r), 0)
+    if (auto) {
+      out = [...out.filter((r) => String(r.student_id) !== sid), ...next]
+      changed += 1
+    } else ask.push({ sid, mine, want: fresh(n) })
+  }
+  return { rows: out, changed, ask }
+}
+
 function PlanView({
   ym, students, staff, programs, busy, onLoadPlan, onLoadLocked, onApply,
   onLoadBackups, onRestore, onCheck, say,
@@ -6628,35 +6721,7 @@ function PlanView({
       })
       .then(([plan, lk, later]) => {
         if (!alive) return
-        const mStart = ym + '-01'
-        const [yy, mm] = ym.split('-').map(Number)
-        const mEnd = `${ym}-${String(new Date(yy, mm, 0).getDate()).padStart(2, '0')}`
-        const mapped = (plan || [])
-          // 지난달 시간표를 가져올 때, 지난달 안에 이미 끝난 수업은 빼고
-          .filter((p) => !p.valid_to || p.valid_to >= mStart)
-          .map((p, i) => ({
-            uid: 'r' + i,
-            student_id: p.student_id,
-            staff_id: p.staff_id,
-            program_code: p.program_code,
-            weekday: p.weekday,
-            start_time: hhmm(p.start_time),
-            // 수업 종류 길이와 다른 수업(예: 50분 수업인데 이 요일만 40분)이면 그 분을 기억 — 같으면 비움(기본 길이)
-            minutes: (() => {
-              const pm = programs.find((x) => x.code === p.program_code)?.minutes || 50
-              const len = p.end_time ? ttMin(p.end_time) - ttMin(p.start_time) : pm
-              return len > 0 && len !== pm ? len : ''
-            })(),
-            // 이 달 중간에 시작/끝나는 수업이면 그 날짜를 그대로 둡니다
-            from: p.valid_from && p.valid_from > mStart && p.valid_from <= mEnd ? p.valid_from : '',
-            // 말일에 끝나는 수업: 뒤 달 시간표가 없으면 '말일까지 그만둠'이므로 날짜를 남겨 둡니다
-            // (비워 두면 다시 적용할 때 다음 달부터 계속 수업이 생깁니다)
-            to:
-              p.valid_to && p.valid_to >= mStart && (p.valid_to < mEnd || (p.valid_to === mEnd && !later))
-                ? p.valid_to
-                : '',
-            removed: false,
-          }))
+        const mapped = planToRows(plan, ym, later, programs)
         setRows(mapped)
         setOrig(mapped)
         setBase(new Set(mapped.map(keyFull)))
@@ -6807,6 +6872,108 @@ function PlanView({
     return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`
   }
 
+  // [적용]을 눌렀을 때: 무엇이 바뀌는지 보여 주고, 이미 따로 적용해 둔 뒤 달에도 바뀐 수업을 이어 줍니다
+  const applying = useRef(false)
+  const confirmApply = async (live, payload) => {
+    if (applying.current) return
+    applying.current = true
+    try {
+      const mName = (m) => `${m.slice(0, 4)}년 ${Number(m.slice(5))}월`
+      const kid = (sid) => students.find((x) => String(x.id) === String(sid))?.name || '아동'
+      const tName = (tid) => staff.find((x) => String(x.id) === String(tid))?.name || ''
+      const when = (r) => `${PLAN_DOW[r.weekday]} ${clock(r.start_time)}~${clock(endOf(r))}`
+      const dates = (r) => `${r.from ? ` ${Number(r.from.slice(5, 7))}/${Number(r.from.slice(8))}부터` : ''}${r.to ? ` ${Number(r.to.slice(5, 7))}/${Number(r.to.slice(8))}까지` : ''}`
+      // 바뀐 수업 목록
+      const lines = rows
+        .map((r) => {
+          const o = orig.find((x) => x.uid === r.uid)
+          if (r.removed) return o ? `${kid(o.student_id)} ${when(o)} 빼기` : null
+          if (!o) return `${kid(r.student_id)} ${when(r)}${dates(r)} 새로 넣기`
+          if (keyFull(o) === keyFull(r)) return null
+          const t = String(o.staff_id) !== String(r.staff_id) ? ` (${tName(o.staff_id)} → ${tName(r.staff_id)})` : ''
+          const p = o.program_code !== r.program_code ? ` (${programs.find((x) => x.code === r.program_code)?.label || r.program_code})` : ''
+          return `${kid(r.student_id)} ${when(o)} → ${when(r)}${dates(r)}${t}${p}`
+        })
+        .filter(Boolean)
+
+      // 이 달보다 뒤에 이미 따로 적용해 둔 달 (지난달을 고칠 때는 지금 쓰는 시간표를 건드리지 않게 이어 가지 않음)
+      const thisYm = ymOf(new Date())
+      const all = await loadTemplates()
+      const starts = [...new Set((all || []).map((t) => t.valid_from).filter(Boolean))].sort()
+      const laterYms = [...new Set(starts.map((d) => d.slice(0, 7)))].filter((m) => m > ym)
+      const canCarry = ym >= thisYm
+      const plans = []
+      if (canCarry && lines.length) {
+        const before = orig
+        for (const m of laterYms) {
+          const plan = await onLoadPlan(m)
+          const mRows = planToRows(plan, m, starts.includes(`${shiftYm(m, 1)}-01`), programs)
+          plans.push({ ym: m, base: mRows, ...carryPlan(before, live, mRows, (r) => lenOf(r) - progMin(r)) })
+        }
+      }
+
+      const show = lines.slice(0, 8)
+      const ok = await askChoice({
+        title: `${mName(ym)} 시간표를 적용할까요?`,
+        body: [
+          lines.length ? `· 바뀐 수업 ${lines.length}개` : `· 바뀐 곳 없음 (수업 ${live.length}개)`,
+          ...show.map((t) => `   ${t}`),
+          ...(lines.length > show.length ? [`   그 밖에 ${lines.length - show.length}개`] : []),
+          ...(locked > 0 ? [`· 이미 진행한 ${locked}건은 그대로 둡니다`] : []),
+          canCarry || !laterYms.length
+            ? `· ${Number(shiftYm(ym, 1).slice(5))}월부터도 이 시간표로 이어집니다`
+            : `· ${Number(laterYms[0].slice(5))}월부터 짜 둔 시간표는 그대로 둡니다`,
+          `· ${mName(prev)}까지는 바뀌지 않습니다`,
+        ].join('\n'),
+        buttons: [{ label: '적용', value: 'ok', primary: true }],
+      })
+      if (ok !== 'ok') return
+
+      const carry = []
+      for (const pl of plans) {
+        let mRows = pl.rows
+        let n = pl.changed
+        const mm = Number(pl.ym.slice(5))
+        // 뒤 달에 따로 짜 둔 시간이 있는 아이만 한 번 더 묻습니다
+        for (const q of pl.ask) {
+          const list = (rs) => (rs.length ? rs.map((r) => `${when(r)}${dates(r)}`).join(', ') : '수업 없음')
+          const pick = await askChoice({
+            title: `${kid(q.sid)} — ${mm}월에 따로 짜 둔 시간이 있습니다`,
+            body: `· ${mm}월에 짜 둔 시간: ${list(q.mine)}\n· 이번에 바꾼 시간: ${list(q.want)}`,
+            buttons: [
+              { label: `${mm}월 시간 그대로 두기`, value: 'keep' },
+              { label: `${mm}월도 바꾸기`, value: 'change', primary: true },
+            ],
+          })
+          if (!pick) return say('적용하지 않았습니다')
+          if (pick === 'change') {
+            mRows = [...mRows.filter((r) => String(r.student_id) !== q.sid), ...q.want]
+            n += 1
+          }
+        }
+        if (!n) continue
+        const body = rowsToPayload(mRows)
+        const bad = (await onCheck(body)) || []
+        if (bad.length) {
+          const c = bad[0]
+          const pick = await askChoice({
+            title: `${mm}월은 시간이 겹칩니다`,
+            body: `· ${c.staff_name} ${PLAN_DOW[c.weekday]}요일 — ${c.a_student} ${clock(c.a_start)}~${clock(c.a_end)} · ${c.b_student} ${clock(c.b_start)}~${clock(c.b_end)}${bad.length > 1 ? `\n· 그 밖에 ${bad.length - 1}군데` : ''}\n${mm}월은 그대로 두고 적용할까요?`,
+            buttons: [{ label: `${mm}월은 그대로 두고 적용`, value: 'skip', primary: true }],
+          })
+          if (pick !== 'skip') return say('적용하지 않았습니다')
+          continue
+        }
+        carry.push({ ym: pl.ym, rows: body })
+      }
+      await onApply(payload, carry)
+    } catch (e) {
+      say(koError(e?.message || String(e)), 'err')
+    } finally {
+      applying.current = false
+    }
+  }
+
   if (loading) return <Loading />
   if (!rows) return <Empty>시간표를 불러오지 못했습니다.</Empty>
 
@@ -6878,16 +7045,7 @@ function PlanView({
                     )
                   }
                 }
-                const payload = live.map((r) => ({
-                  student_id: r.student_id,
-                  staff_id: r.staff_id,
-                  program_code: r.program_code,
-                  weekday: r.weekday,
-                  start_time: r.start_time,
-                  ...(r.minutes ? { minutes: Number(r.minutes) } : {}),
-                  ...(r.from ? { from: r.from } : {}),
-                  ...(r.to ? { to: r.to } : {}),
-                }))
+                const payload = rowsToPayload(live)
                 // 적용 전에 겹치는 곳을 미리 찾아 화면에 표시합니다
                 let bad = []
                 try {
@@ -6900,15 +7058,7 @@ function PlanView({
                   say(`시간이 겹치는 곳이 ${bad.length}군데 있습니다. 빨간 줄을 고쳐 주세요`, 'err') // ★ [4차 검토] 띄어쓰기
                   return
                 }
-                if (
-                  confirm(
-                    `${ym.replace('-', '년 ')}월 시간표를 이대로 적용할까요?\n\n` +
-                      `· 수업 ${live.length}개\n` +
-                      (locked > 0 ? `· 이미 진행한 ${locked}건은 그대로 둡니다\n` : '') +
-                      `· ${prev.replace('-', '년 ')}월까지는 바뀌지 않습니다`
-                  )
-                )
-                  onApply(payload)
+                await confirmApply(live, payload)
               }}
             >
               {ym.replace('-', '년 ')}월에 적용
@@ -7504,10 +7654,10 @@ function HomeView({ ym, onPrevYm, onNextYm, onLoad, onGo, busy }) {
     const plan = {
       key: 'plan',
       state: madePlan ? 'done' : 'todo',
-      title: `다음 달(${nextLabel}) 시간표 짜기`,
+      title: `다음 달(${nextLabel}) 시간표`,
       desc: madePlan
-        ? `수업 ${h.next_templates}개 · 회차 ${h.next_sessions}건 만들어짐`
-        : '아직 안 짰습니다 · 이번 달 것에서 가져옵니다',
+        ? `수업 ${h.next_templates}개 · 이번 달 시간표가 그대로 이어집니다. 바뀐 곳만 고치고 적용하세요`
+        : '아직 수업이 없습니다 · 시간표 짜기에서 수업을 넣어 주세요',
       go: 'plan',
     }
     const receipt = {
@@ -7516,7 +7666,7 @@ function HomeView({ ym, onPrevYm, onNextYm, onLoad, onGo, busy }) {
       title: `다음 달(${nextLabel}) 영수증 발행`,
       desc: h.next_students
         ? `${h.next_students}명 · ${h.next_receipts} / ${h.next_students}장 발행`
-        : `다음 달 시간표 짜기에서 [${nextYm.replace('-', '년 ')}월에 적용]을 먼저 눌러 주세요`, // ★ [4차 시간표 5] '회차 만들기' 버튼은 없음
+        : '다음 달 시간표에 수업이 없습니다',
       go: 'billing-next',
     }
     const makeup = {
@@ -12660,7 +12810,7 @@ function App() {
   useEffect(() => {
     if (!isAdmin || loading || autoGen || !staff.length) return
     // 자동으로 만드는 것은 이번 달(오늘이 속한 달)만 — 다른 달은 넘겨 보기만 해도 만들어지지 않게.
-    //   다음 달 회차는 '시간표 짜기'에서 적용할 때 만들어집니다 (홈의 '다음 달 시간표 짜기'가 저절로 완료되지 않게)
+    //   (다음 달부터는 바로 아래 '뒤 달 시간표' 부분이 채움)
     if (ym !== ymOf(new Date())) return
     if (billingYm !== ym) return
     if (billing.length > 0) return
@@ -12678,6 +12828,39 @@ function App() {
       .catch(() => {})
       .finally(() => mountedRef.current && setAutoGen(false))
   }, [isAdmin, loading, billing.length, billingYm, ym, staff.length])
+
+  // 뒤 달 시간표: [적용]을 누르지 않아도 앞 달 시간표가 그대로 나오게, 아직 수업이 안 채워진 달을 채웁니다
+  //   · 다음 달은 앱을 열 때, 그 뒤 달은 그 달(그 주)을 열어 볼 때 — 1년 뒤까지
+  //   · 정규 수업이 하나라도 있는 달은 건드리지 않음 / 휴무일 · 퇴소 · 휴원은 서버가 똑같이 반영
+  const fillTried = useRef(new Set())
+  const [filled, setFilled] = useState(0) // 채울 때마다 +1 (홈 요약을 다시 읽게)
+  const weekIso = isoOf(weekStart)
+  useEffect(() => {
+    if (!isAdmin || loading || !staff.length) return
+    const cur = ymOf(new Date())
+    const max = shiftYm(cur, 12)
+    const we = new Date(weekStart)
+    we.setDate(we.getDate() + 6)
+    const want = [...new Set([shiftYm(cur, 1), ym, shiftYm(homeYm, 1), weekIso.slice(0, 7), ymOf(we)])]
+      .filter((m) => m > cur && m <= max && !fillTried.current.has(m))
+      .sort()
+    if (!want.length) return
+    want.forEach((m) => fillTried.current.add(m))
+    ;(async () => {
+      let made = 0
+      for (const m of want) {
+        try {
+          if (await hasRegularSessions(m)) continue
+          made += Number(await generateMonth(m)) || 0
+        } catch (e) {
+          fillTried.current.delete(m) // 인터넷이 끊긴 경우 등 — 다음에 그 달을 열 때 다시
+        }
+      }
+      if (!made || !mountedRef.current) return
+      setFilled((n) => n + 1)
+      await Promise.all([reloadWeek(), reloadMonth(), reloadMonthSessions()]).catch(() => {})
+    })()
+  }, [isAdmin, loading, staff.length, ym, homeYm, weekIso])
 
   /* ---- 동작 ---- */
   // 원장님이 선생님 수업을 바꾸면 그 선생님 화면에 확인 문구를 띄웁니다 (notices.sql 실행 전이면 조용히 넘어감)
@@ -13566,6 +13749,7 @@ function App() {
 
         {!loading && tab === 'home' && isAdmin && (
           <HomeView
+            key={'home' + filled}
             ym={homeYm}
             busy={busy}
             onPrevYm={() => setHomeYm(shiftYm(homeYm, -1))}
@@ -14579,11 +14763,28 @@ function App() {
                 }
                 setBusy(false)
               }}
-              onApply={async (rows) => {
+              onApply={async (rows, carry = []) => {
                 setBusy(true)
                 try {
-                  const msg = await applyMonthPlan(shiftYm(ym, 1), rows)
-                  say(msg || '적용했습니다')
+                  let msg = (await applyMonthPlan(shiftYm(ym, 1), rows)) || '적용했습니다'
+                  // 이미 따로 적용해 둔 뒤 달에도 바뀐 수업을 차례로 이어 줌
+                  const done = []
+                  let carryErr = null
+                  for (const c of carry) {
+                    try {
+                      await applyMonthPlan(c.ym, c.rows)
+                      done.push(c.ym)
+                    } catch (e) {
+                      carryErr = { ym: c.ym, msg: koError(e?.message || String(e)) }
+                      break
+                    }
+                  }
+                  if (done.length)
+                    msg =
+                      msg.split('\n').filter((l) => !/이미 짜둔 .*그대로 쓰입니다/.test(l)).join('\n') +
+                      `\n${done.map((m) => `${Number(m.slice(5))}월`).join(' · ')}에도 바뀐 시간을 이었습니다`
+                  if (carryErr) say(`${Number(shiftYm(ym, 1).slice(5))}월은 적용했지만 ${Number(carryErr.ym.slice(5))}월에는 이어지지 않았습니다. ${Number(carryErr.ym.slice(5))}월 시간표 짜기에서 확인해 주세요 (${carryErr.msg})`, 'err')
+                  else say(msg)
                   // 적용한 달은 회차가 새로 만들어졌으니 목록에서 빼고, 다른 달이 남아 있으면 안내 유지
                   {
                     const rest = regenYms.filter((m) => m !== shiftYm(ym, 1))
