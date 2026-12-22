@@ -6941,7 +6941,7 @@ function PlanView({
             title: `${kid(q.sid)} — ${mm}월에 따로 짜 둔 시간이 있습니다`,
             body: `· ${mm}월에 짜 둔 시간: ${list(q.mine)}\n· 이번에 바꾼 시간: ${list(q.want)}`,
             buttons: [
-              { label: `${mm}월 시간 그대로 두기`, value: 'keep' },
+              { label: `${mm}월 그대로 두기`, value: 'keep' },
               { label: `${mm}월도 바꾸기`, value: 'change', primary: true },
             ],
           })
@@ -7980,7 +7980,18 @@ function TeacherGrid({ ym, teacher, tone, sessions: rawSessions, holidays, outsi
     const el = capRef.current
     const box = fitRef.current
     if (!el || !box) return
-    const h = el.offsetHeight
+    // 4주짜리 달(예: 2027년 2월)은 표가 두 줄뿐이라, 그대로 종이에 맞추면 칸 폭 · 글씨가 다른 달과 달라집니다
+    //   → 다른 달처럼 세 줄인 셈으로 크기를 정합니다 (아래 한 줄 자리는 비워 둠)
+    const h = (() => {
+      const real = el.offsetHeight
+      const lines = Math.ceil(weeks.length / 2)
+      const wk = el.querySelector('.tt-gw')
+      if (screen || lines >= 3 || !wk) return real
+      const band = el.querySelector('.tt-mk-band')
+      const bandH = band ? band.offsetHeight + (parseFloat(getComputedStyle(band).marginTop) || 0) : 0
+      const one = wk.offsetHeight + (parseFloat(getComputedStyle(wk).marginBottom) || 0)
+      return Math.max(real, real - bandH + (3 - lines) * one)
+    })()
     const bw = box.clientWidth
     const bh = box.clientHeight
     if (!(h > 0 && bw > 0 && (screen || bh > 0))) return
