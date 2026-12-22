@@ -12940,7 +12940,7 @@ function App() {
   }, [isAdmin, loading, billing.length, billingYm, ym, staff.length])
 
   // 뒤 달 시간표: [적용]을 누르지 않아도 앞 달 시간표가 그대로 나오게, 아직 수업이 안 채워진 달을 채웁니다
-  //   · 앞으로 석 달은 앱을 열 때(네이버 캘린더에도 나오게), 그 뒤 달은 그 달(그 주)을 열어 볼 때 — 1년 뒤까지
+  //   · 앞으로 여섯 달은 앱을 열 때(네이버 캘린더에도 나오게), 그 뒤 달은 그 달(그 주)을 열어 볼 때 — 1년 뒤까지
   //   · 정규 수업이 하나라도 있는 달은 건드리지 않음 / 휴무일 · 퇴소 · 휴원은 서버가 똑같이 반영
   const fillTried = useRef(new Set())
   const [filled, setFilled] = useState(0) // 채울 때마다 +1 (홈 요약을 다시 읽게)
@@ -12951,7 +12951,7 @@ function App() {
     const max = shiftYm(cur, 12)
     const we = new Date(weekStart)
     we.setDate(we.getDate() + 6)
-    const want = [...new Set([shiftYm(cur, 1), shiftYm(cur, 2), shiftYm(cur, 3), ym, shiftYm(homeYm, 1), weekIso.slice(0, 7), ymOf(we)])]
+    const want = [...new Set([...[1, 2, 3, 4, 5, 6].map((n) => shiftYm(cur, n)), ym, shiftYm(homeYm, 1), weekIso.slice(0, 7), ymOf(we)])]
       .filter((m) => m > cur && m <= max && !fillTried.current.has(m))
       .sort()
     if (!want.length) return
