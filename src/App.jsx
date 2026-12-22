@@ -826,6 +826,14 @@ async function loadRecentSessions(days = 7) {
   return ok(await supabase.rpc('recent_sessions', { p_days: days }))
 }
 
+// 네이버 캘린더 연결 주소 (관리자만)
+async function loadCalendarFeeds() {
+  return ok(await supabase.rpc('calendar_feed_list'))
+}
+async function resetCalendarFeeds() {
+  return ok(await supabase.rpc('calendar_feed_reset'))
+}
+
 async function loadOutside() {
   return ok(await supabase.from('v_outside').select('*').order('d'))
 }
@@ -9479,6 +9487,96 @@ function MakeupLog({ rows, loadErr = false, staffOrder = [], activeNames = [], o
 }
 
 // 보강 고치기 창: 한 결강에 잡힌 보강(나눠 보강이면 여러 개)을 보여 주고 다른 날로 옮기거나 지웁니다
+// 네이버 캘린더 연결 — 선생님별 · 외부 일정 주소를 복사하는 창 (보기 전용, 관리자만)
+function CalendarLinkModal({ onClose, say, colorOf }) {
+  const [rows, setRows] = useState(null)
+  const [err, setErr] = useState('')
+  const [copied, setCopied] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const load = () =>
+    loadCalendarFeeds()
+      .then((r) => setRows(r || []))
+      .catch((e) => {
+        const m = e?.message || String(e)
+        setErr(/calendar_feed_list/i.test(m) ? '서버에 네이버 캘린더 연결이 아직 준비되지 않았습니다' : koError(m))
+      })
+  useEffect(() => {
+    load()
+  }, [])
+  const copy = async (r) => {
+    const url = `${SUPABASE_URL}/functions/v1/calendar-ics/${r.token}.ics`
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopied(r.key)
+    } catch (e) {
+      // 복사가 막힌 브라우저면 직접 복사할 수 있게 보여 줌
+      await askChoice({ title: `${r.name} 주소`, body: url, buttons: [] })
+    }
+  }
+  const reset = async () => {
+    const pick = await askChoice({
+      title: '새 주소로 모두 바꿀까요?',
+      body: '예전 주소는 바로 막힙니다. 네이버 캘린더에 넣어 둔 것도 더는 바뀌지 않으니, 지우고 새 주소를 다시 넣어야 합니다.',
+      buttons: [{ label: '모두 바꾸기', value: 'ok', primary: true }],
+    })
+    if (pick !== 'ok') return
+    setBusy(true)
+    try {
+      await resetCalendarFeeds()
+      setCopied(null)
+      await load()
+      say('새 주소로 바꿨습니다')
+    } catch (e) {
+      say(koError(e?.message || String(e)), 'err')
+    }
+    setBusy(false)
+  }
+  const seen = (t) =>
+    t
+      ? `마지막으로 가져간 때 ${new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+      : '아직 연결 안 함'
+  return (
+    <Modal onClose={onClose} max={420}>
+      <div style={{ padding: '16px 18px', borderBottom: `1px solid ${C.line2}` }}>
+        <div style={{ fontSize: 17, fontWeight: 700 }}>네이버 캘린더 연결</div>
+        <div style={{ fontSize: 12.5, color: C.sub, marginTop: 3, lineHeight: 1.6 }}>
+          주소를 복사해 네이버 캘린더의 'URL로 구독하기'에 한 번만 붙여 넣으세요. 주소를 아는 사람은 일정을 볼 수 있으니 다른 분께 보내지 마세요.
+        </div>
+      </div>
+      <div style={{ padding: '6px 18px 16px' }}>
+        {err ? (
+          <Empty>{err}</Empty>
+        ) : !rows ? (
+          <Loading />
+        ) : (
+          rows.map((r) => (
+            <div key={r.key} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderBottom: `1px solid ${C.line2}` }}>
+              <span style={{ width: 12, height: 12, borderRadius: 3, flex: 'none', background: r.key === 'outside' ? OUTSIDE.bar : colorOf(r.name) }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 14, fontWeight: 700 }}>{r.name}</div>
+                <div style={{ fontSize: 11.5, color: C.mut, marginTop: 1 }}>{seen(r.last_read_at)}</div>
+              </div>
+              <Btn onClick={() => copy(r)} style={{ padding: '6px 13px', fontSize: 12.5 }}>
+                {copied === r.key ? '복사됨 ✓' : '주소 복사'}
+              </Btn>
+            </div>
+          ))
+        )}
+        <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+          {rows && !err && (
+            <Btn disabled={busy} onClick={reset} style={{ padding: '9px 14px', fontSize: 12.5 }}>
+              새 주소로 모두 바꾸기
+            </Btn>
+          )}
+          <Btn onClick={onClose} style={{ marginLeft: 'auto', padding: '9px 18px' }}>
+            닫기
+          </Btn>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
 function MakeupFixModal({ row, busy, onClose, onMove, onRemove }) {
   const [parts, setParts] = useState(null)
   const [absent, setAbsent] = useState(null)
@@ -12283,6 +12381,7 @@ function App() {
     !(tabRef.current === 'plan' && planDirty.current > 0) ||
     confirm(`시간표 짜기에서 아직 [적용]하지 않은 변경 ${planDirty.current}곳이 사라집니다.\n먼저 [적용]을 누르시는 편이 좋습니다.\n\n그래도 계속할까요?`)
   const [ttPrint, setTtPrint] = useState(false)
+  const [calLink, setCalLink] = useState(false) // 네이버 캘린더 연결 창
   const [receiptExtras, setReceiptExtras] = useState([])
   // 영수증 선입금 · 취소 차감 정보를 못 불러왔는지 (그때는 영수증 발행 · 인쇄를 막음 — 금액이 크게 찍히지 않게)
   const [extrasErr, setExtrasErr] = useState(false)
@@ -12841,7 +12940,7 @@ function App() {
   }, [isAdmin, loading, billing.length, billingYm, ym, staff.length])
 
   // 뒤 달 시간표: [적용]을 누르지 않아도 앞 달 시간표가 그대로 나오게, 아직 수업이 안 채워진 달을 채웁니다
-  //   · 다음 달은 앱을 열 때, 그 뒤 달은 그 달(그 주)을 열어 볼 때 — 1년 뒤까지
+  //   · 앞으로 석 달은 앱을 열 때(네이버 캘린더에도 나오게), 그 뒤 달은 그 달(그 주)을 열어 볼 때 — 1년 뒤까지
   //   · 정규 수업이 하나라도 있는 달은 건드리지 않음 / 휴무일 · 퇴소 · 휴원은 서버가 똑같이 반영
   const fillTried = useRef(new Set())
   const [filled, setFilled] = useState(0) // 채울 때마다 +1 (홈 요약을 다시 읽게)
@@ -12852,7 +12951,7 @@ function App() {
     const max = shiftYm(cur, 12)
     const we = new Date(weekStart)
     we.setDate(we.getDate() + 6)
-    const want = [...new Set([shiftYm(cur, 1), ym, shiftYm(homeYm, 1), weekIso.slice(0, 7), ymOf(we)])]
+    const want = [...new Set([shiftYm(cur, 1), shiftYm(cur, 2), shiftYm(cur, 3), ym, shiftYm(homeYm, 1), weekIso.slice(0, 7), ymOf(we)])]
       .filter((m) => m > cur && m <= max && !fillTried.current.has(m))
       .sort()
     if (!want.length) return
@@ -13853,6 +13952,11 @@ function App() {
               시간표 인쇄
             </Btn>
           )}
+          {isAdmin && (
+            <Btn onClick={() => setCalLink(true)} style={{ padding: '6px 13px', fontSize: 12.5 }}>
+              네이버 캘린더
+            </Btn>
+          )}
           </div>
         )}
 
@@ -14814,6 +14918,8 @@ function App() {
         )}
 
       </div>
+
+      {calLink && isAdmin && <CalendarLinkModal onClose={() => setCalLink(false)} say={say} colorOf={colorOf} />}
 
       {fixMk && isAdmin && (
         <MakeupFixModal
